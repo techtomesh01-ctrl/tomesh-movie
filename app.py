@@ -1744,6 +1744,11 @@ def r2_upload_required(view_func):
 
 
 def enforce_r2_upload_key(key):
+    # Restricted staff can upload only movie video/poster objects.
+    if is_secondary_admin() and not (
+        key.startswith(VIDEO_PREFIX) or key.startswith(POSTER_PREFIX)
+    ):
+        raise ValueError("Staff uploads are limited to movie videos and posters.")
     # Customer sessions may only upload into isolated pending-content prefixes.
     if session.get("admin_logged_in"):
         return
