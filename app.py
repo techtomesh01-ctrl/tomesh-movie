@@ -1680,10 +1680,10 @@ def r2_delete(key):
 # ============================================================
 
 def is_secondary_admin():
+    # Trust the signed session role, not mutable environment values after login.
     return bool(
         session.get("admin_logged_in")
         and session.get("admin_role") == "staff"
-        and session.get("admin_user") == SECOND_ADMIN_USER
     )
 
 
