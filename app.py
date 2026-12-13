@@ -178,6 +178,10 @@ ADMIN_PASSWORD = os.environ.get(
     "ADMIN_PASSWORD", "change-me-now"
 ).strip() or "change-me-now"
 
+# Optional restricted staff account. Disabled until both Render secrets are set.
+SECOND_ADMIN_USER = os.environ.get("SECOND_ADMIN_USER", "").strip()
+SECOND_ADMIN_PASSWORD = os.environ.get("SECOND_ADMIN_PASSWORD", "")
+
 # Lightweight brute-force protection for the owner login.
 _ADMIN_LOGIN_GUARD = {}
 _ADMIN_LOGIN_GUARD_LOCK = threading.Lock()
@@ -1675,22 +1679,35 @@ def r2_delete(key):
 # ADMIN AUTH
 # ============================================================
 
-def admin_required(view_func):
+def is_secondary_admin():
+    return bool(
+        session.get("admin_logged_in")
+        and session.get("admin_role") == "staff"
+        and session.get("admin_user") == SECOND_ADMIN_USER
+    )
 
+
+def admin_required(view_func):
     @wraps(view_func)
     def wrapper(*args, **kwargs):
+        if not session.get("admin_logged_in"):
+            return redirect(url_for("admin_login"))
 
-        if not session.get(
-            "admin_logged_in"
-        ):
-            return redirect(
-                url_for("admin_login")
-            )
+        if is_secondary_admin():
+            allowed_endpoints = {
+                "admin", "admin_add", "admin_edit_movie",
+                "admin_update_movie", "api_movie_save",
+                "admin_users", "admin_payments",
+                "admin_user_restriction",
+            }
+            if request.endpoint not in allowed_endpoints:
+                abort(403)
+            if request.endpoint == "admin":
+                section = str(request.args.get("section", "dashboard")).strip().lower()
+                if section not in {"dashboard", "movies", "users", "payments"}:
+                    abort(403)
 
-        return view_func(
-            *args,
-            **kwargs
-        )
+        return view_func(*args, **kwargs)
 
     return wrapper
 
@@ -1714,6 +1731,11 @@ def r2_upload_required(view_func):
     def wrapper(*args, **kwargs):
         if not session.get("admin_logged_in") and not session.get("customer_logged_in"):
             return json_error("Please login before uploading.", 401)
+        if is_secondary_admin() and request.endpoint not in {
+            "r2_multipart_create", "r2_multipart_urls",
+            "r2_multipart_complete", "r2_multipart_abort",
+        }:
+            return json_error("This staff account cannot use this upload action.", 403)
         if session.get("customer_logged_in") and customer_is_blocked(session.get("customer_id")):
             session.clear()
             return json_error("Account restricted.", 403)
@@ -5960,12 +5982,19 @@ def admin_login():
                 flash("Too many failed login attempts. Please try again later.", "error")
                 return render_template("admin_login.html")
 
-        if username == ADMIN_USER and password == ADMIN_PASSWORD:
+        is_owner_login = username == ADMIN_USER and password == ADMIN_PASSWORD
+        is_staff_login = bool(
+            SECOND_ADMIN_USER and SECOND_ADMIN_PASSWORD
+            and username == SECOND_ADMIN_USER
+            and password == SECOND_ADMIN_PASSWORD
+        )
+        if is_owner_login or is_staff_login:
             with _ADMIN_LOGIN_GUARD_LOCK:
                 _ADMIN_LOGIN_GUARD.pop(client_key, None)
             session.clear()
             session["admin_logged_in"] = True
             session["admin_user"] = username
+            session["admin_role"] = "owner" if is_owner_login else "staff"
             return redirect(url_for("admin"))
 
         with _ADMIN_LOGIN_GUARD_LOCK:
@@ -7038,6 +7067,8 @@ def admin_follow_action():
 def admin_user_restriction(user_id):
     action = str(request.form.get("action", "block")).strip().lower()
     reason = str(request.form.get("reason", "")).strip()[:500]
+    if is_secondary_admin() and action not in {"block", "unblock"}:
+        abort(403)
     if action not in {"block", "unblock", "revoke_premium", "grant_premium"}:
         abort(400)
 
@@ -8060,6 +8091,8 @@ def admin():
         "analytics","live","ads","adsense","notifications","reports","r2","health",
         "security","settings","search","demand","comments","earnings","withdrawals","support","website-control","website-editor","help","followers","engagement"
     }
+    if is_secondary_admin() and section not in {"dashboard", "movies", "users", "payments"}:
+        abort(403)
     if section not in allowed_sections:
         section = "dashboard"
 
@@ -8582,6 +8615,7 @@ def admin():
 
     return render_template(
         "admin.html",
+        is_secondary_admin=is_secondary_admin(),
         admin_user_issue_count=admin_user_issue_count,
         admin_issue_category_counts=admin_issue_category_counts,
         admin_system_alerts=admin_system_alerts,
