@@ -1,5 +1,5 @@
 """Read-only owner operations dashboard for CINEMA WORLD."""
-from flask import Blueprint, render_template, session, redirect, url_for, request
+from flask import Blueprint, render_template, session, redirect, url_for, request, abort
 
 operations_bp = Blueprint("admin_operations", __name__)
 
@@ -8,6 +8,9 @@ operations_bp = Blueprint("admin_operations", __name__)
 def _owner_only():
     if not session.get("admin_logged_in"):
         return redirect(url_for("admin_login", next=request.path))
+    # The operations screen exposes integrations and financial details; owner only.
+    if session.get("admin_role") == "staff":
+        abort(403)
 
 
 @operations_bp.route("/admin/operations")
