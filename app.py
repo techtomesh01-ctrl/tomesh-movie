@@ -9856,6 +9856,7 @@ def r2_multipart_urls():
         key = validate_r2_key(
             data.get("key")
         )
+        enforce_r2_upload_key(key)
 
         upload_id = str(
             data.get(
@@ -9966,6 +9967,7 @@ def r2_multipart_complete():
         key = validate_r2_key(
             data.get("key")
         )
+        enforce_r2_upload_key(key)
 
         upload_id = str(
             data.get(
@@ -10086,6 +10088,7 @@ def r2_multipart_abort():
         key = validate_r2_key(
             data.get("key")
         )
+        enforce_r2_upload_key(key)
 
         upload_id = str(
             data.get(
