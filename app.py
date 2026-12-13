@@ -1687,6 +1687,38 @@ def is_secondary_admin():
     )
 
 
+def _staff_device_token():
+    token = request.cookies.get("cw_staff_device", "")
+    return token if re.fullmatch(r"[a-f0-9]{64}", token) else ""
+
+
+def _staff_device_is_authorized(token):
+    """Atomically bind the Nitesh account to the first browser that logs in."""
+    if not token:
+        return False
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO settings(key, value)
+            VALUES('second_admin_device_hash', %s)
+            ON CONFLICT(key) DO NOTHING
+            """,
+            (token_hash,),
+        )
+        cur.execute(
+            "SELECT value FROM settings WHERE key='second_admin_device_hash' LIMIT 1"
+        )
+        row = cur.fetchone()
+        conn.commit()
+        stored_hash = str(row[0] or "") if row else ""
+        return bool(stored_hash and hmac.compare_digest(stored_hash, token_hash))
+    finally:
+        conn.close()
+
+
 def admin_required(view_func):
     @wraps(view_func)
     def wrapper(*args, **kwargs):
@@ -5973,6 +6005,7 @@ def set_language():
 
 @app.route("/admin/login", methods=["GET", "POST"])
 def admin_login():
+    issued_device_token = ""
     if request.method == "POST":
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "")
@@ -5985,7 +6018,8 @@ def admin_login():
             if len(state) >= _ADMIN_LOGIN_MAX_FAILURES:
                 _ADMIN_LOGIN_GUARD[client_key] = state
                 flash("Too many failed login attempts. Please try again later.", "error")
-                return render_template("admin_login.html")
+                response = app.make_response(render_template("admin_login.html"))
+                return response
 
         is_owner_login = username == ADMIN_USER and password == ADMIN_PASSWORD
         is_staff_login = bool(
@@ -5993,24 +6027,52 @@ def admin_login():
             and username == SECOND_ADMIN_USER
             and password == SECOND_ADMIN_PASSWORD
         )
-        if is_owner_login or is_staff_login:
+        if is_staff_login:
+            device_token = _staff_device_token()
+            if not device_token:
+                issued_device_token = secrets.token_hex(32)
+                flash("Security setup: reload this login page, then sign in again on this mobile.", "error")
+            elif not _staff_device_is_authorized(device_token):
+                flash("This Nitesh Admin account is locked to its registered mobile/browser. Login blocked.", "error")
+            else:
+                with _ADMIN_LOGIN_GUARD_LOCK:
+                    _ADMIN_LOGIN_GUARD.pop(client_key, None)
+                session.clear()
+                session["admin_logged_in"] = True
+                session["admin_user"] = username
+                session["admin_role"] = "staff"
+                return redirect(url_for("admin"))
+        elif is_owner_login:
             with _ADMIN_LOGIN_GUARD_LOCK:
                 _ADMIN_LOGIN_GUARD.pop(client_key, None)
             session.clear()
             session["admin_logged_in"] = True
             session["admin_user"] = username
-            session["admin_role"] = "owner" if is_owner_login else "staff"
+            session["admin_role"] = "owner"
             return redirect(url_for("admin"))
+        else:
+            with _ADMIN_LOGIN_GUARD_LOCK:
+                state = _ADMIN_LOGIN_GUARD.get(client_key, [])
+                state = [ts for ts in state if now_ts - ts < _ADMIN_LOGIN_WINDOW]
+                state.append(now_ts)
+                _ADMIN_LOGIN_GUARD[client_key] = state
+            flash("Invalid username or password.", "error")
 
-        with _ADMIN_LOGIN_GUARD_LOCK:
-            state = _ADMIN_LOGIN_GUARD.get(client_key, [])
-            state = [ts for ts in state if now_ts - ts < _ADMIN_LOGIN_WINDOW]
-            state.append(now_ts)
-            _ADMIN_LOGIN_GUARD[client_key] = state
-
-        flash("Invalid username or password.", "error")
-
-    return render_template("admin_login.html")
+    response = app.make_response(render_template("admin_login.html"))
+    # Issue a persistent, HttpOnly device cookie on the login page. Its hash is
+    # stored in PostgreSQL only after the first valid Nitesh login.
+    if not request.cookies.get("cw_staff_device") or issued_device_token:
+        token = issued_device_token or secrets.token_hex(32)
+        response.set_cookie(
+            "cw_staff_device",
+            token,
+            max_age=60 * 60 * 24 * 365,
+            httponly=True,
+            secure=True,
+            samesite="Strict",
+            path="/admin",
+        )
+    return response
 
 
 # LOGOUT
