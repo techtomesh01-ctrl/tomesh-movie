@@ -1729,14 +1729,13 @@ def admin_required(view_func):
             allowed_endpoints = {
                 "admin", "admin_add", "admin_edit_movie",
                 "admin_update_movie", "api_movie_save",
-                "admin_users", "admin_payments",
-                "admin_user_restriction",
+                "admin_users", "admin_user_restriction",
             }
             if request.endpoint not in allowed_endpoints:
                 abort(403)
             if request.endpoint == "admin":
                 section = str(request.args.get("section", "dashboard")).strip().lower()
-                if section not in {"dashboard", "movies", "users", "payments"}:
+                if section not in {"dashboard", "movies", "users"}:
                     abort(403)
 
         return view_func(*args, **kwargs)
@@ -8158,7 +8157,7 @@ def admin():
         "analytics","live","ads","adsense","notifications","reports","r2","health",
         "security","settings","search","demand","comments","earnings","withdrawals","support","website-control","website-editor","help","followers","engagement"
     }
-    if is_secondary_admin() and section not in {"dashboard", "movies", "users", "payments"}:
+    if is_secondary_admin() and section not in {"dashboard", "movies", "users"}:
         abort(403)
     if section not in allowed_sections:
         section = "dashboard"
@@ -8179,18 +8178,21 @@ def admin():
         cur.execute("SELECT COUNT(*) AS n FROM creator_submissions WHERE UPPER(COALESCE(status,''))='PENDING'")
         pending_creator_uploads = int((cur.fetchone() or {}).get("n") or 0)
 
-        cur.execute("""
-            SELECT COUNT(*) AS n FROM customer_subscriptions
-            WHERE status IN ('ACTIVE','BANK_APPROVAL_PENDING')
-        """)
-        active_subscriptions = int((cur.fetchone() or {}).get("n") or 0)
-
-        cur.execute("""
-            SELECT COALESCE(SUM(amount),0) AS revenue
-            FROM payment_orders
-            WHERE UPPER(status) IN ('PAID','SUCCESS','COMPLETED')
-        """)
-        total_revenue = (cur.fetchone() or {}).get("revenue") or 0
+        if not is_secondary_admin():
+            cur.execute("""
+                SELECT COUNT(*) AS n FROM customer_subscriptions
+                WHERE status IN ('ACTIVE','BANK_APPROVAL_PENDING')
+            """)
+            active_subscriptions = int((cur.fetchone() or {}).get("n") or 0)
+            cur.execute("""
+                SELECT COALESCE(SUM(amount),0) AS revenue
+                FROM payment_orders
+                WHERE UPPER(status) IN ('PAID','SUCCESS','COMPLETED')
+            """)
+            total_revenue = (cur.fetchone() or {}).get("revenue") or 0
+        else:
+            active_subscriptions = 0
+            total_revenue = 0
 
         # Do not write/commit on every Admin page load. On the free Render instance,
         # this update was contributing to slow /admin requests and worker timeouts.
@@ -8199,18 +8201,24 @@ def admin():
             cur.execute("UPDATE referral_rewards SET status='AVAILABLE', updated_at=NOW() WHERE status='PENDING' AND available_at <= NOW()")
             conn.commit()
 
-        cur.execute("SELECT COALESCE(SUM(amount),0) AS n FROM referral_rewards WHERE status IN ('PENDING','AVAILABLE')")
-        total_referral_rewards = (cur.fetchone() or {}).get("n") or 0
-        cur.execute("SELECT COALESCE(SUM(amount),0) AS n FROM withdrawal_requests WHERE status='PENDING'")
-        pending_withdrawals_total=(cur.fetchone() or {}).get("n") or 0
-        cur.execute("""SELECT
-          COALESCE(SUM(CASE WHEN status IN ('PENDING','APPROVED') THEN COALESCE(total_debit,amount) ELSE 0 END),0) AS reserved,
-          COALESCE(SUM(CASE WHEN status='PAID' THEN COALESCE(net_amount,amount) ELSE 0 END),0) AS paid,
-          COALESCE(SUM(CASE WHEN status='PAID' THEN COALESCE(withdrawal_fee,0) ELSE 0 END),0) AS fees
-          FROM withdrawal_requests""")
-        withdrawal_financials=cur.fetchone() or {}
-        cur.execute("SELECT COUNT(*) AS n FROM customer_bank_accounts WHERE status='PENDING'")
-        pending_bank_verifications=int((cur.fetchone() or {}).get("n") or 0)
+        if not is_secondary_admin():
+            cur.execute("SELECT COALESCE(SUM(amount),0) AS n FROM referral_rewards WHERE status IN ('PENDING','AVAILABLE')")
+            total_referral_rewards = (cur.fetchone() or {}).get("n") or 0
+            cur.execute("SELECT COALESCE(SUM(amount),0) AS n FROM withdrawal_requests WHERE status='PENDING'")
+            pending_withdrawals_total = (cur.fetchone() or {}).get("n") or 0
+            cur.execute("""SELECT
+              COALESCE(SUM(CASE WHEN status IN ('PENDING','APPROVED') THEN COALESCE(total_debit,amount) ELSE 0 END),0) AS reserved,
+              COALESCE(SUM(CASE WHEN status='PAID' THEN COALESCE(net_amount,amount) ELSE 0 END),0) AS paid,
+              COALESCE(SUM(CASE WHEN status='PAID' THEN COALESCE(withdrawal_fee,0) ELSE 0 END),0) AS fees
+              FROM withdrawal_requests""")
+            withdrawal_financials = cur.fetchone() or {}
+            cur.execute("SELECT COUNT(*) AS n FROM customer_bank_accounts WHERE status='PENDING'")
+            pending_bank_verifications = int((cur.fetchone() or {}).get("n") or 0)
+        else:
+            total_referral_rewards = 0
+            pending_withdrawals_total = 0
+            withdrawal_financials = {}
+            pending_bank_verifications = 0
 
         # Load each large admin dataset only on the section that uses it.
         movies = []
